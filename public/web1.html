@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin Viewer</title>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&display=swap" rel="stylesheet">
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Roboto', sans-serif;
+      background: linear-gradient(135deg, #1f1c2c, #928dab);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      padding: 2rem;
+    }
+
+    .container {
+      background: rgba(0, 0, 0, 0.8);
+      padding: 2rem;
+      border-radius: 12px;
+      width: 100%;
+      max-width: 400px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+      animation: fadeInUp 1s ease;
+    }
+
+    h1, h2 {
+      text-align: center;
+      margin-bottom: 1rem;
+    }
+
+    form label {
+      display: block;
+      margin-bottom: 0.5rem;
+    }
+
+    input {
+      width: 100%;
+      padding: 0.75rem;
+      margin-bottom: 1rem;
+      border: none;
+      border-radius: 8px;
+      background: #2d2d2d;
+      color: #fff;
+    }
+
+    button {
+      width: 100%;
+      padding: 0.75rem;
+      border: none;
+      border-radius: 8px;
+      background: #00ff88;
+      color: #000;
+      font-weight: bold;
+      cursor: not-allowed;
+    }
+
+    #terminal-output {
+      background: #000;
+      color: #0f0;
+      font-family: monospace;
+      padding: 1rem;
+      border-radius: 8px;
+      min-height: 100px;
+      white-space: pre;
+      margin-top: 1rem;
+    }
+
+    #cursor {
+      position: absolute;
+      width: 8px;
+      height: 8px;
+      background: red;
+      border-radius: 50%;
+      pointer-events: none;
+      z-index: 9999;
+      transition: all 0.05s ease;
+    }
+
+    @keyframes fadeInUp {
+      from {
+        transform: translateY(20px);
+        opacity: 0;
+      }
+      to {
+        transform: translateY(0);
+        opacity: 1;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Admin Viewer</h1>
+    <form onsubmit="return false;">
+      <label>Username:</label>
+      <input type="text" id="mirrorUsername" disabled placeholder="Username">
+      <label>Password:</label>
+      <input type="text" id="mirrorPassword" disabled placeholder="Password">
+      <button disabled>Log In</button>
+    </form>
+
+    <h2>Terminal View</h2>
+    <div id="terminal-output">> Waiting for terminal activity...</div>
+  </div>
+
+  <div id="cursor"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    socket.emit('login', { role: 'admin' });
+
+    const cursorEl = document.getElementById('cursor');
+    const mirrorUsername = document.getElementById('mirrorUsername');
+    const mirrorPassword = document.getElementById('mirrorPassword');
+
+    socket.on('mousemove', ({ x, y }) => {
+      cursorEl.style.left = x + 'px';
+      cursorEl.style.top = y + 'px';
+    });
+
+    socket.on('typing', ({ field, value }) => {
+      if (field === 'username') {
+        mirrorUsername.value = value;
+      } else if (field === 'password') {
+        mirrorPassword.value = value;
+      } else if (field === 'terminal') {
+        const terminalOutput = document.getElementById('terminal-output');
+        terminalOutput.innerHTML = `> ${value}`;
+      }
+    });
+
+    socket.on('copy', ({ text }) => {
+      console.log('User copied:', text);
+    });
+  </script>
+</body>
+</html>

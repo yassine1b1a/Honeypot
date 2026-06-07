@@ -1,0 +1,1286 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Terminal Viewer</title>
+  <style>
+    /* Terminal look */
+    body {
+      margin: 0; height: 100vh;
+      background: #000; color: #0f0;
+      font-family: monospace; overflow: hidden;
+      position: relative;
+    }
+    #terminal {
+      box-sizing: border-box;
+      padding: 1em;
+      width: 100%; height: 100%;
+      white-space: pre-wrap; overflow-y: auto;
+    }
+    #cursor {
+      position: absolute; width: 8px; height: 8px;
+      background: red; border-radius: 50%;
+      pointer-events: none; z-index: 1000;
+      transition: all 0.05s ease;
+    }
+    @keyframes blink {
+      0%,50%{opacity:1}51%,100%{opacity:0}
+    }
+    #caret {
+      display:inline-block; width:8px; height:1em;
+      background:#0f0; vertical-align:bottom;
+      animation:blink 1s step-start infinite;
+    }
+    .output {
+      margin-bottom: 0.5em;
+    }
+    .error {
+      color: #f00;
+    }
+    .success {
+      color: #0f0;
+    }
+    .info {
+      color: #0af;
+    }
+    /* Popup styles */
+    .popup {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: #111;
+      color: #0f0;
+      border: 2px solid #0f0;
+      padding: 20px;
+      z-index: 10000;
+      width: 80%;
+      max-width: 500px;
+      box-shadow: 0 0 20px #0f0;
+      display: none;
+    }
+    .popup-title {
+      font-size: 1.5em;
+      margin-bottom: 15px;
+      color: #0f0;
+      text-align: center;
+    }
+    .popup-content {
+      margin-bottom: 15px;
+    }
+    .popup-buttons {
+      text-align: center;
+    }
+    .popup-btn {
+      background: #000;
+      color: #0f0;
+      border: 1px solid #0f0;
+      padding: 5px 15px;
+      margin: 0 10px;
+      cursor: pointer;
+    }
+    .popup-btn:hover {
+      background: #0f0;
+      color: #000;
+    }
+    .loading-bar {
+      width: 100%;
+      height: 5px;
+      background: #333;
+      margin: 10px 0;
+      overflow: hidden;
+      border-radius: 3px;
+    }
+    /* For system update */
+    .loading-progress {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #f00, #ff0, #0f0);
+      transition: width 0.5s ease-out;
+      border-radius: 6px;
+      box-shadow: 0 0 5px #0f0;
+    }
+
+    .loading-progress.green {
+      background: #0f0;
+    }
+    /* Added new styles */
+    .password-input {
+      background: transparent;
+      border: none;
+      color: #0f0;
+      font-family: monospace;
+      outline: none;
+      width: 80%;
+    }
+    .password-char {
+      display: inline-block;
+      width: 8px;
+    }
+    .hidden {
+      display: none;
+    }
+    .blink {
+      animation: blink 1s infinite;
+    }
+    .warning {
+      color: #ff0;
+      text-shadow: 0 0 5px #ff0;
+    }
+    .password-input-container {
+      display: inline-block;
+      position: relative;
+    }
+    .password-display {
+      display: inline-block;
+    }
+    .system-update {
+      margin-top: 10px;
+    }
+    .progress-percentage {
+      text-align: right;
+      margin-top: 5px;
+      font-size: 1.2em;
+      font-weight: bold;
+      text-shadow: 0 0 5px #0f0;
+    }
+    .update-stage {
+      font-weight: bold;
+      color: #0f0;
+      margin-bottom: 5px;
+      text-shadow: 0 0 5px #0f0;
+    }
+    .update-detail {
+      color: #0af;
+      font-size: 0.9em;
+      margin-left: 10px;
+    }
+    .update-progress-container {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin-top: 10px;
+    }
+    .loading-bar {
+      width: 100%;
+      height: 12px;
+      background: #222;
+      border-radius: 6px;
+      overflow: hidden;
+      box-shadow: inset 0 0 5px rgba(0,0,0,0.5);
+    }
+    /* For popup loading progress */
+    .popup-progress-bar {
+      height: 100%;
+      width: 0%;
+      background: #f00;
+      transition: width 0.3s;
+    }
+
+    .popup-progress-bar.green {
+      background: #0f0;
+    }
+
+    .progress-info {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.9em;
+    }
+    .progress-speed {
+      color: #0af;
+    }
+  </style>
+</head>
+<body>
+  <div id="loginPopup" class="popup">
+    <div class="popup-title">🔒 SECURITY NOTICE</div>
+    <div class="popup-content">
+      <p>Welcome to Our Company Systems</p>
+      <p>For security reasons, you must change your password immediately.</p>
+      <div class="loading-bar">
+        <div id="popupLoadingProgress" class="popup-progress-bar"></div>
+      </div>
+
+      <p id="statusMessage">Initializing security protocols...</p>
+    </div>
+    <div class="popup-buttons">
+      <button id="continueBtn" class="popup-btn" disabled>Continue</button>
+    </div>
+  </div>
+
+  <div id="terminal">
+    <div id="terminalContent"></div>
+    <div id="inputContainer" class="hidden">
+      > <span id="inputLine"></span><span id="caret"></span>
+    </div>
+  </div>
+  <div id="cursor"></div>
+
+  <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+  <script>
+    // parse ?admin=... from URL
+    function getQueryParam(name) {
+      const params = new URLSearchParams(window.location.search);
+      return params.get(name);
+    }
+    const userName = decodeURIComponent(getQueryParam('user') || 'user');
+
+    // UI elements
+    const terminal = document.getElementById('terminal');
+    let inputLine = document.getElementById('inputLine');
+    const cursorEl = document.getElementById('cursor');
+    
+    // Connect to Socket.IO server
+    const socket = io();
+
+    // Password change state
+    let passwordState = {
+      step: 0, // 0: current, 1: new, 2: confirm
+      current: '',
+      new: '',
+      confirm: '',
+      attempts: 0,
+      locked: false,
+      unlockTime: 0
+    };
+
+    // Enhanced password policy
+    const passwordPolicy = {
+      minLength: 12,
+      requireUpper: true,
+      requireLower: true,
+      requireNumber: true,
+      requireSpecial: true,
+      historyCheck: 3
+    };
+
+    // Password change messages
+    const passwordMessages = [
+      "System Alert: Your password has expired and must be changed.",
+      `Changing password for user ${userName}.`,
+      "Current password: ",
+      "New password: ",
+      "Retype new password: "
+    ];
+
+    // Show password change prompt
+    function showPasswordPrompt() {
+      const terminalContent = document.getElementById('terminalContent');
+      terminalContent.innerHTML = '';
+      
+      passwordMessages.forEach((msg, i) => {
+        const p = document.createElement('p');
+        p.textContent = msg;
+        if (i >= 2) p.classList.add('blink');
+        terminalContent.appendChild(p);
+      });
+      
+      // Show current password input
+      showPasswordInput(2);
+    }
+
+    // Show password input field
+    function showPasswordInput(promptIndex) {
+      const prompts = document.querySelectorAll('#terminalContent p');
+      const prompt = prompts[promptIndex];
+      
+      // Clear any existing input
+      const existingInput = prompt.querySelector('.password-input-container');
+      if (existingInput) {
+        prompt.removeChild(existingInput);
+      }
+      
+      // Create password input
+      const inputContainer = document.createElement('span');
+      inputContainer.className = 'password-input-container';
+      
+      const hiddenInput = document.createElement('input');
+      hiddenInput.type = 'text'; // Changed from 'password' to prevent browser autofill
+      hiddenInput.className = 'password-input';
+      hiddenInput.autocomplete = 'new-password'; // Prevent browser autofill
+      hiddenInput.spellcheck = false;
+      
+      const displayContainer = document.createElement('span');
+      displayContainer.className = 'password-display';
+      
+      hiddenInput.addEventListener('input', () => {
+        const value = hiddenInput.value;
+        displayContainer.innerHTML = '';
+        
+        for (let i = 0; i < value.length; i++) {
+          const charSpan = document.createElement('span');
+          charSpan.className = 'password-char';
+          charSpan.textContent = '*';
+          displayContainer.appendChild(charSpan);
+        }
+      });
+      
+      hiddenInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault(); // Prevent form submission
+          handlePasswordSubmit(hiddenInput.value, promptIndex);
+          hiddenInput.value = '';
+          displayContainer.innerHTML = '';
+        }
+      });
+      
+      inputContainer.appendChild(displayContainer);
+      inputContainer.appendChild(hiddenInput);
+      
+      // Replace prompt text with input
+      prompt.textContent = passwordMessages[promptIndex];
+      prompt.appendChild(inputContainer);
+      prompt.classList.remove('blink');
+      
+      hiddenInput.focus();
+    }
+
+    // Handle password submission
+    function handlePasswordSubmit(value, promptIndex) {
+      const terminalContent = document.getElementById('terminalContent');
+      
+      // Check if account is locked
+      if (passwordState.locked) {
+        const remainingTime = Math.ceil((passwordState.unlockTime - Date.now()) / 1000);
+        if (remainingTime > 0) {
+          terminalContent.innerHTML += `
+            <div class="output error">Account locked! Please wait ${remainingTime} seconds before trying again.</div>
+          `;
+          terminal.scrollTop = terminal.scrollHeight;
+          return;
+        } else {
+          // Reset password state when lock expires
+          passwordState = {
+            step: 0,
+            current: '',
+            new: '',
+            confirm: '',
+            attempts: 0,
+            locked: false,
+            unlockTime: 0
+          };
+        }
+      }
+      
+      switch (passwordState.step) {
+        case 0: // Current password
+          passwordState.current = value;
+          passwordState.step = 1;
+          showPasswordInput(3); // Show new password prompt
+          break;
+          
+        case 1: // New password
+          passwordState.new = value;
+          passwordState.step = 2;
+          showPasswordInput(4); // Show confirm password prompt
+          break;
+          
+        case 2: // Confirm password
+          passwordState.confirm = value;
+          
+          // Validate password
+          const validation = validatePassword();
+          if (validation.valid) {
+            terminalContent.innerHTML += `
+              <div class="output success">Password changed successfully!</div>
+              <div class="output">Initializing system updates...</div>
+              <div id="systemUpdateStatus" class="system-update">
+                <div class="update-stage">Preparing system update</div>
+                <div class="update-detail">Checking available disk space...</div>
+                <div class="update-progress-container">
+                  <div class="loading-bar">
+                    <div id="systemUpdateProgress" class="loading-progress"></div>
+                  </div>
+                  <div class="progress-info">
+                    <span id="progressPercentage" class="progress-percentage">0%</span>
+                    <span class="progress-speed">Downloading at 12.4 MB/s</span>
+                  </div>
+                </div>
+              </div>
+            `;
+            terminal.scrollTop = terminal.scrollHeight;
+            
+            // Clear password state
+            passwordState = {
+              step: 0,
+              current: '',
+              new: '',
+              confirm: '',
+              attempts: 0,
+              locked: false,
+              unlockTime: 0
+            };
+            
+            // Start enhanced system update
+            startSystemUpdate(60);
+          } else {
+            passwordState.attempts++;
+            terminalContent.innerHTML += `
+              <div class="output error">${validation.message}</div>
+              <div class="output">${validation.suggestion}</div>
+              <div class="output">Attempts remaining: ${3 - passwordState.attempts}</div>
+            `;
+            terminal.scrollTop = terminal.scrollHeight;
+            
+            if (passwordState.attempts >= 3) {
+              // Lock the account for 1 minute
+              passwordState.locked = true;
+              passwordState.unlockTime = Date.now() + 60000;
+              
+              terminalContent.innerHTML += `
+                <div class="output warning">TOO MANY FAILED ATTEMPTS</div>
+                <div class="output">Account locked for 1 minute</div>
+              `;
+              terminal.scrollTop = terminal.scrollHeight;
+              
+              // Automatically reset after 1 minute
+              setTimeout(() => {
+                passwordState = {
+                  step: 0,
+                  current: '',
+                  new: '',
+                  confirm: '',
+                  attempts: 0,
+                  locked: false,
+                  unlockTime: 0
+                };
+                showPasswordPrompt();
+              }, 60000);
+            } else {
+              // Reset for next attempt
+              passwordState.step = 0;
+              setTimeout(showPasswordPrompt, 3000);
+            }
+          }
+          break;
+      }
+    }
+
+    // Enhanced system update simulation
+    function startSystemUpdate(durationInSeconds) {
+      const statusEl = document.getElementById('systemUpdateStatus');
+      const progressEl = document.getElementById('systemUpdateProgress');
+      const percentEl = document.getElementById('progressPercentage');
+      const speedEl = statusEl.querySelector('.progress-speed');
+      
+      // Enhanced update messages with realistic technical details
+      const updateStages = [
+        {
+          name: "Downloading Security Updates",
+          details: [
+            "Fetching package lists from security.ubuntu.com...",
+            "Downloading openssl 3.0.8-1ubuntu1 (1.2 MB)",
+            "Downloading linux-firmware 20230625.1 (48.7 MB)",
+            "Downloading firefox 115.0.2+build1-0ubuntu0.22.04.1 (68.3 MB)"
+          ],
+          speeds: ["12.4 MB/s", "8.7 MB/s", "15.2 MB/s", "6.9 MB/s"]
+        },
+        {
+          name: "Verifying Packages",
+          details: [
+            "Validating SHA256 checksums...",
+            "Checking GPG signatures...",
+            "Verifying package integrity..."
+          ]
+        },
+        {
+          name: "Applying Updates",
+          details: [
+            "Installing linux-image-5.15.0-78-generic (142 MB)...",
+            "Configuring libssl3 (amd64)...",
+            "Setting up firefox (115.0.2+build1-0ubuntu0.22.04.1)..."
+          ]
+        },
+        {
+          name: "System Optimization",
+          details: [
+            "Running update-initramfs...",
+            "Updating grub bootloader...",
+            "Rebuilding application caches..."
+          ]
+        },
+        {
+          name: "Finalizing Update",
+          details: [
+            "Cleaning temporary files...",
+            "Updating package cache...",
+            "Recording maintenance log..."
+          ]
+        }
+      ];
+
+      let secondsRemaining = durationInSeconds;
+      let currentStage = 0;
+      let currentDetail = 0;
+      let currentSpeed = 0;
+
+      const updateProgress = () => {
+        secondsRemaining--;
+        const percentComplete = 100 - Math.round((secondsRemaining / durationInSeconds) * 100);
+        
+        // Update progress bar
+        progressEl.style.width = percentComplete + '%';
+        percentEl.textContent = `${percentComplete}%`;
+        
+        // Update speed randomly during download stage
+        if (currentStage === 0 && Math.random() > 0.7) {
+          currentSpeed = (currentSpeed + 1) % updateStages[0].speeds.length;
+          speedEl.textContent = `Downloading at ${updateStages[0].speeds[currentSpeed]}`;
+        }
+        
+        // Update status messages periodically
+        if (secondsRemaining % 5 === 0) {
+          currentDetail = (currentDetail + 1) % updateStages[currentStage].details.length;
+          if (currentDetail === 0) {
+            currentStage = (currentStage + 1) % updateStages.length;
+          }
+          
+          statusEl.querySelector('.update-stage').textContent = updateStages[currentStage].name;
+          statusEl.querySelector('.update-detail').textContent = updateStages[currentStage].details[currentDetail];
+        }
+        
+        // Change progress bar color based on completion
+        if (percentComplete < 25) {
+          progressEl.style.background = 'linear-gradient(90deg, #f00, #f50)';
+        } else if (percentComplete < 75) {
+          progressEl.style.background = 'linear-gradient(90deg, #f50, #ff0)';
+        } else {
+          progressEl.style.background = 'linear-gradient(90deg, #ff0, #0f0)';
+        }
+        
+        // Completion
+        if (secondsRemaining <= 0) {
+          clearInterval(interval);
+          statusEl.innerHTML += `
+            <div class="update-detail">All updates installed successfully</div>
+            <div class="update-detail">Rebuilding kernel cache...</div>
+            <div class="update-detail">Update completed in ${durationInSeconds} seconds</div>
+          `;
+          unlockTerminal();
+        }
+      };
+
+      const interval = setInterval(updateProgress, 1000);
+    }
+
+    // Unlock terminal after update
+    function unlockTerminal() {
+      setTimeout(() => {
+        document.getElementById('inputContainer').classList.remove('hidden');
+        const terminalContent = document.getElementById('terminalContent');
+        terminalContent.innerHTML += `
+          <div class="output success">SECURE SESSION ESTABLISHED</div>
+          <div class="output">Welcome to the system, ${userName}!</div>
+          <div class="output">Type 'help' for available commands</div>
+        `;
+        terminal.scrollTop = terminal.scrollHeight;
+      }, 1500);
+    }
+
+    // Validate password against policy
+    function validatePassword() {
+      if (passwordState.new !== passwordState.confirm) {
+        return {
+          valid: false,
+          message: "Passwords do not match!",
+          suggestion: "Please ensure both entries are identical."
+        };
+      }
+      
+      if (passwordState.new.length < passwordPolicy.minLength) {
+        return {
+          valid: false,
+          message: `Password must be at least ${passwordPolicy.minLength} characters!`,
+          suggestion: "Add more characters to meet the length requirement."
+        };
+      }
+      
+      if (passwordPolicy.requireUpper && !/[A-Z]/.test(passwordState.new)) {
+        return {
+          valid: false,
+          message: "Password must contain uppercase letters!",
+          suggestion: "Add at least one capital letter (A-Z)."
+        };
+      }
+      
+      if (passwordPolicy.requireLower && !/[a-z]/.test(passwordState.new)) {
+        return {
+          valid: false,
+          message: "Password must contain lowercase letters!",
+          suggestion: "Add at least one lowercase letter (a-z)."
+        };
+      }
+      
+      if (passwordPolicy.requireNumber && !/[0-9]/.test(passwordState.new)) {
+        return {
+          valid: false,
+          message: "Password must contain numbers!",
+          suggestion: "Add at least one digit (0-9)."
+        };
+      }
+      
+      if (passwordPolicy.requireSpecial && !/[!@#$%^&*]/.test(passwordState.new)) {
+        return {
+          valid: false,
+          message: "Password must contain special characters!",
+          suggestion: "Add at least one special character (!@#$%^&*)."
+        };
+      }
+      
+      if (passwordState.new === passwordState.current) {
+        return {
+          valid: false,
+          message: "New password cannot be the same as current password!",
+          suggestion: "Choose a completely different password."
+        };
+      }
+      
+      return { valid: true };
+    }
+
+    // Command system
+    const commands = {
+      help: {
+        desc: "Show available commands",
+        execute: () => {
+          let output = "Available commands:\n";
+          for (const [cmd, details] of Object.entries(commands)) {
+            output += `  ${cmd.padEnd(10)} - ${details.desc}\n`;
+          }
+          return output;
+        }
+      },
+      clear: {
+        desc: "Clear the terminal",
+        execute: () => {
+          document.getElementById('terminalContent').innerHTML = '';
+          return null;
+        }
+      },
+      time: {
+        desc: "Show current time",
+        execute: () => {
+          return new Date().toLocaleTimeString();
+        }
+      },
+      date: {
+        desc: "Show current date",
+        execute: () => {
+          return new Date().toLocaleDateString();
+        }
+      },
+      echo: {
+        desc: "Echo back the input",
+        execute: (args) => {
+          return args.join(' ');
+        }
+      },
+      calc: {
+        desc: "Simple calculator (e.g., calc 2+2)",
+        execute: (args) => {
+          try {
+            return eval(args.join(' '));
+          } catch (e) {
+            return `Error: ${e.message}`;
+          }
+        }
+      },
+      theme: {
+        desc: "Change theme (light/dark)",
+        execute: (args) => {
+          if (args[0] === 'light') {
+            document.body.style.background = '#fff';
+            document.body.style.color = '#000';
+            return "Switched to light theme";
+          } else if (args[0] === 'dark') {
+            document.body.style.background = '#000';
+            document.body.style.color = '#0f0';
+            return "Switched to dark theme";
+          } else {
+            return "Usage: theme [light|dark]";
+          }
+        }
+      },
+      // File system commands
+      ls: {
+        desc: "List directory contents",
+        execute: () => {
+          return "bin  dev  etc  home  lib  proc  tmp  usr  var";
+        }
+      },
+      cd: {
+        desc: "Change directory",
+        execute: () => {
+          return "Directory changed";
+        }
+      },
+      pwd: {
+        desc: "Print working directory",
+        execute: () => {
+          return "/home/user";
+        }
+      },
+      mkdir: {
+        desc: "Make directories",
+        execute: (args) => {
+          return `Created directory(ies): ${args.join(' ')}`;
+        }
+      },
+      rm: {
+        desc: "Remove files or directories",
+        execute: (args) => {
+          return `Removed: ${args.join(' ')}`;
+        }
+      },
+      cp: {
+        desc: "Copy files and directories",
+        execute: (args) => {
+          return `Copied ${args[0]} to ${args[1]}`;
+        }
+      },
+      mv: {
+        desc: "Move (rename) files",
+        execute: (args) => {
+          return `Moved ${args[0]} to ${args[1]}`;
+        }
+      },
+      touch: {
+        desc: "Change file timestamps or create files",
+        execute: (args) => {
+          return `Created file(s): ${args.join(' ')}`;
+        }
+      },
+      cat: {
+        desc: "Concatenate and display file content",
+        execute: (args) => {
+          return `Contents of ${args[0]}:\nThis is a simulated file content.\nLine 1\nLine 2\nLine 3`;
+        }
+      },
+      // System info commands
+      uname: {
+        desc: "Print system information",
+        execute: () => {
+          return "Linux";
+        }
+      },
+      whoami: {
+        desc: "Print effective userid",
+        execute: () => {
+          return "user";
+        }
+      },
+      top: {
+        desc: "Display Linux processes",
+        execute: () => {
+          return `PID USER      PR  NI    VIRT    RES    SHR S  %CPU %MEM     TIME+ COMMAND
+  1 root      20   0   16900   1200    900 S   0.0  0.1   0:01.01 init
+  2 root      20   0       0      0      0 S   0.0  0.0   0:00.02 kthreadd
+  3 root      20   0       0      0      0 S   0.0  0.0   0:00.12 ksoftirqd/0`;
+        }
+      },
+      ps: {
+        desc: "Report a snapshot of current processes",
+        execute: () => {
+          return `PID TTY          TIME CMD
+1234 pts/0    00:00:00 bash
+5678 pts/0    00:00:00 ps`;
+        }
+      },
+      df: {
+        desc: "Report file system disk space usage",
+        execute: () => {
+          return `Filesystem     1K-blocks    Used Available Use% Mounted on
+/dev/sda1      10485760 3670016   6815744  35% /
+tmpfs            816896       0    816896   0% /tmp`;
+        }
+      },
+      du: {
+        desc: "Estimate file space usage",
+        execute: (args) => {
+          return `4096\t${args[0] || '.'}`;
+        }
+      },
+      free: {
+        desc: "Display amount of free and used memory",
+        execute: () => {
+          return `              total        used        free      shared  buff/cache   available
+Mem:        8168960     2097152     4194304      131072     1877504     5767168
+Swap:       2097148           0     2097148`;
+        }
+      },
+      // Network commands
+      ping: {
+        desc: "Send ICMP ECHO_REQUEST to network hosts",
+        execute: (args) => {
+          return `PING ${args[0] || 'example.com'} (93.184.216.34): 56 data bytes
+64 bytes from 93.184.216.34: icmp_seq=0 ttl=55 time=25.325 ms
+64 bytes from 93.184.216.34: icmp_seq=1 ttl=55 time=23.891 ms
+
+--- ${args[0] || 'example.com'} ping statistics ---
+2 packets transmitted, 2 packets received, 0.0% packet loss
+round-trip min/avg/max/stddev = 23.891/24.608/25.325/0.717 ms`;
+        }
+      },
+      ifconfig: {
+        desc: "Configure network interface parameters",
+        execute: () => {
+          return `eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
+        inet 192.168.1.100  netmask 255.255.255.0  broadcast 192.168.1.255
+        inet6 fe80::a00:27ff:fe4e:66a1  prefixlen 64  scopeid 0x20<link>
+        ether 08:00:27:4e:66:a1  txqueuelen 1000  (Ethernet)
+        RX packets 123456  bytes 123456789 (123.4 MB)
+        RX errors 0  dropped 0  overruns 0  frame 0
+        TX packets 98765  bytes 9876543 (9.8 MB)
+        TX errors 0  dropped 0 overruns 0  carrier 0  collisions 0`;
+        }
+      },
+      netstat: {
+        desc: "Print network connections, routing tables, etc",
+        execute: () => {
+          return `Active Internet connections (servers and established)
+Proto Recv-Q Send-Q Local Address           Foreign Address         State
+tcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN
+tcp        0      0 192.168.1.100:22        192.168.1.200:49876     ESTABLISHED`;
+        }
+      },
+      ssh: {
+        desc: "OpenSSH SSH client",
+        execute: (args) => {
+          return `Connecting to ${args[0] || 'host'}...
+Welcome to Ubuntu 20.04 LTS (GNU/Linux 5.4.0-42-generic x86_64)
+
+Last login: Sat Jul 12 14:30:22 2025 from 192.168.1.200`;
+        }
+      },
+      wget: {
+        desc: "Non-interactive network downloader",
+        execute: (args) => {
+          return `--2021-07-12 14:35:42--  ${args[0] || 'http://example.com/'}
+Resolving example.com... 93.184.216.34
+Connecting to example.com|93.184.216.34|:80... connected.
+HTTP request sent, awaiting response... 200 OK
+Length: 1256 (1.2K) [text/html]
+Saving to: 'index.html'
+
+index.html          100%[=================>]   1.23K  --.-KB/s    in 0s      
+
+2021-07-12 14:35:42 (25.3 MB/s) - 'index.html' saved [1256/1256]`;
+        }
+      },
+      curl: {
+        desc: "Transfer a URL",
+        execute: (args) => {
+          return `<html>
+<head><title>Example Domain</title></head>
+<body>
+<h1>Example Domain</h1>
+<p>This domain is for use in illustrative examples in documents.</p>
+</body>
+</html>`;
+        }
+      },
+      // Text processing commands
+      grep: {
+        desc: "Print lines matching a pattern",
+        execute: (args) => {
+          if (args.length < 2) return "Usage: grep pattern file";
+          return `matching line 1 for ${args[0]}
+matching line 3 for ${args[0]}`;
+        }
+      },
+      sed: {
+        desc: "Stream editor for filtering and transforming text",
+        execute: (args) => {
+          return `Text transformed by sed command: ${args.join(' ')}`;
+        }
+      },
+      awk: {
+        desc: "Pattern scanning and processing language",
+        execute: (args) => {
+          return `AWK processed output for: ${args.join(' ')}`;
+        }
+      },
+      head: {
+        desc: "Output the first part of files",
+        execute: (args) => {
+          return `First 10 lines of ${args[0] || 'file'}:
+Line 1
+Line 2
+Line 3
+Line 4
+Line 5
+Line 6
+Line 7
+Line 8
+Line 9
+Line 10`;
+        }
+      },
+      tail: {
+        desc: "Output the last part of files",
+        execute: (args) => {
+          return `Last 10 lines of ${args[0] || 'file'}:
+Line 91
+Line 92
+Line 93
+Line 94
+Line 95
+Line 96
+Line 97
+Line 98
+Line 99
+Line 100`;
+        }
+      },
+      sort: {
+        desc: "Sort lines of text files",
+        execute: (args) => {
+          return `Sorted output for ${args[0] || 'file'}:
+Apple
+Banana
+Cherry
+Date
+Elderberry`;
+        }
+      },
+      wc: {
+        desc: "Print newline, word, and byte counts",
+        execute: (args) => {
+          return `  10   50  300 ${args[0] || 'file'}`;
+        }
+      },
+      // System control commands
+      exit: {
+        desc: "Exit the terminal",
+        execute: () => {
+          const terminalContent = document.getElementById('terminalContent');
+          terminalContent.insertAdjacentHTML('beforeend', 
+            '<div class="output">Exiting terminal...</div>'
+          );
+          terminal.scrollTop = terminal.scrollHeight;
+          
+          setTimeout(() => {
+            window.location.href = 'web2.html';
+          }, 1000);
+          
+          return null;
+        }
+      },
+      shutdown: {
+        desc: "Shutdown the system",
+        execute: () => {
+          const terminalContent = document.getElementById('terminalContent');
+          terminalContent.insertAdjacentHTML('beforeend', 
+            '<div class="output warning">SYSTEM SHUTDOWN INITIATED</div>' +
+            '<div class="output">Closing all active sessions...</div>' +
+            '<div class="output">Returning to login page...</div>'
+          );
+          terminal.scrollTop = terminal.scrollHeight;
+          
+          setTimeout(() => {
+            window.location.href = 'web2.html';
+          }, 2000);
+          
+          return null;
+        }
+      },
+      reboot: {
+        desc: "Reboot the system",
+        execute: () => {
+          const terminalContent = document.getElementById('terminalContent');
+          terminalContent.insertAdjacentHTML('beforeend', 
+            '<div class="output warning">SYSTEM REBOOTING...</div>' +
+            '<div class="output">Please wait while system restarts</div>'
+          );
+          terminal.scrollTop = terminal.scrollHeight;
+          
+          document.getElementById('inputContainer').classList.add('hidden');
+          
+          const popup = document.getElementById('loginPopup');
+          const progress = document.getElementById('popupLoadingProgress');
+          const statusMsg = document.getElementById('statusMessage');
+          const continueBtn = document.getElementById('continueBtn');
+          
+          popup.style.display = 'block';
+          progress.style.width = '0%';
+          progress.classList.remove('green');
+          statusMsg.textContent = "Initializing system...";
+          continueBtn.disabled = true;
+          
+          const steps = [
+            {progress: 15, message: "Starting core services..."},
+            {progress: 30, message: "Mounting filesystems..."},
+            {progress: 45, message: "Loading network modules..."},
+            {progress: 60, message: "Initializing security..."},
+            {progress: 75, message: "Starting user services..."},
+            {progress: 90, message: "Finalizing startup..."},
+            {progress: 100, message: "System ready!"}
+          ];
+          
+          let currentStep = 0;
+          const interval = setInterval(() => {
+            if (currentStep < steps.length) {
+              const step = steps[currentStep];
+              progress.style.width = step.progress + '%';
+              statusMsg.textContent = step.message;
+              
+              if (step.progress > 5) {
+                progress.classList.add('green');
+              }
+              currentStep++;
+            } else {
+              clearInterval(interval);
+              continueBtn.disabled = false;
+            }
+          }, 1000);
+          
+          continueBtn.addEventListener('click', () => {
+            popup.style.display = 'none';
+            
+            terminalContent.innerHTML = `
+              <div class="output success">SYSTEM REBOOT COMPLETE</div>
+              <div class="output">Welcome back, ${userName}!</div>
+              <div class="output">Type 'help' for available commands</div>
+            `;
+            
+            document.getElementById('inputContainer').classList.remove('hidden');
+            terminal.scrollTop = terminal.scrollHeight;
+          }, { once: true });
+          
+          return null;
+        }
+      },
+      // Archive commands
+      tar: {
+        desc: "Manipulate tape archives",
+        execute: (args) => {
+          return `Created archive: ${args[args.length-1]}`;
+        }
+      },
+      gzip: {
+        desc: "Compress or expand files",
+        execute: (args) => {
+          return `Compressed: ${args[0]} -> ${args[0]}.gz`;
+        }
+      },
+      zip: {
+        desc: "Package and compress files",
+        execute: (args) => {
+          return `  adding: ${args[0]} (deflated 50%)`;
+        }
+      },
+      unzip: {
+        desc: "List, test and extract compressed files ",
+        execute: (args) => {
+          return `Archive:  ${args[0]}
+  inflating: extracted_file`;
+        }
+      },
+      // Misc commands
+      find: {
+        desc: "Search for files in a directory hierarchy ",
+        execute: (args) => {
+          return `./file1.txt
+./dir1/file2.txt
+./dir1/subdir/file3.txt`;
+        }
+      },
+      locate: {
+        desc: "Find files by name ",
+        execute: (args) => {
+          return `/etc/file.conf
+/usr/bin/program
+/home/user/${args[0]}`;
+        }
+      },
+      which: {
+        desc: "Locate a command ",
+        execute: (args) => {
+          return `/usr/bin/${args[0]}`;
+        }
+      },
+      man: {
+        desc: "Display manual pages ",
+        execute: (args) => {
+          return `NAME
+       ${args[0]} - description of command
+
+SYNOPSIS
+       ${args[0]} [OPTIONS] [ARGUMENTS]
+
+DESCRIPTION
+       This is a simulated man page for the ${args[0]} command.`;
+        }
+      },
+      sudo: {
+        desc: "Execute a command as superuser ",
+        execute: (args) => {
+          return `[sudo] password for user: 
+Executing as root: ${args.join(' ')}`;
+        }
+      },
+      chmod: {
+        desc: "Change file mode bits ",
+        execute: (args) => {
+          return `Mode of ${args[1]} changed to ${args[0]}`;
+        }
+      },
+      chown: {
+        desc: "Change file owner and group ",
+        execute: (args) => {
+          return `Owner of ${args[1]} changed to ${args[0]}`;
+        }
+      }
+    };
+
+    // Process command
+    function processCommand(input) {
+      const parts = input.trim().split(/\s+/);
+      const cmd = parts[0].toLowerCase();
+      const args = parts.slice(1);
+
+      if (commands[cmd]) {
+        const result = commands[cmd].execute(args);
+        if (result !== null) {
+          return result;
+        }
+      } else {
+        return `Command not found: ${cmd}. Type 'help' for available commands.`;
+      }
+    }
+
+    // Simulate login success after a short delay
+    setTimeout(() => {
+      const popup = document.getElementById('loginPopup');
+      const progress = document.getElementById('popupLoadingProgress');
+      const statusMsg = document.getElementById('statusMessage');
+      const continueBtn = document.getElementById('continueBtn');
+      
+      // Show popup
+      popup.style.display = 'block';
+      
+      // Fake loading sequence to waste time
+      const steps = [
+        {progress: 10, message: "Verifying credentials..."},
+        {progress: 25, message: "Checking security policies..."},
+        {progress: 40, message: "Connecting to authentication server..."},
+        {progress: 55, message: "Updating security certificates..."},
+        {progress: 70, message: "Synchronizing with Active Directory..."},
+        {progress: 85, message: "Finalizing security checks..."},
+        {progress: 100, message: "Security verification complete!"}
+      ];
+      
+      let currentStep = 0;
+      const interval = setInterval(() => {
+        if (currentStep < steps.length) {
+          const stepProgress = steps[currentStep].progress;
+          progress.style.width = stepProgress + '%';
+          statusMsg.textContent = steps[currentStep].message;
+
+          // ✅ Make bar green after 5% progress
+          if (stepProgress > 5 && !progress.classList.contains('green')) {
+            progress.classList.add('green');
+          }
+
+          currentStep++;
+        } else {
+          clearInterval(interval);
+          continueBtn.disabled = false;
+        }
+      }, 2000);
+
+      
+      // When continue is clicked
+      continueBtn.addEventListener('click', () => {
+        popup.style.display = 'none';
+        showPasswordPrompt();
+      }, { once: true }); // Ensure listener is only added once
+    }, 1000); // Show popup after 1 second
+
+    // connect & identify
+    socket.emit('login', { user: userName, role: 'user', page: 'terminal' });
+
+    // mirror mouse moves
+    socket.on('mousemove', ({ x, y }) => {
+      cursorEl.style.left = x + 'px';
+      cursorEl.style.top  = y + 'px';
+    });
+
+    // mirror typing
+    socket.on('typing', ({ value }) => {
+      inputLine.textContent = value;
+      terminal.scrollTop = terminal.scrollHeight;
+    });
+
+    // mirror copy events
+    socket.on('copy', ({ text }) => {
+      const safe = text.replace(/\n/g, '\\n');
+      terminal.insertAdjacentText('beforeend',
+        `\n[COPY] ${safe}\n> `
+      );
+      inputLine.textContent = '';
+      terminal.scrollTop = terminal.scrollHeight;
+    });
+
+    // Only activate tracking if we're in user mode (not admin)
+    if (!window.location.search.includes('admin')) {
+      // Track mouse movement
+      document.addEventListener('mousemove', e => {
+        socket.emit('mousemove', { 
+          x: e.clientX, 
+          y: e.clientY,
+          page: 'terminal'
+        });
+      });
+
+      // Track typing in terminal input
+      let inputValue = '';
+      document.addEventListener('keydown', e => {
+        // Only process keys if terminal is active
+        if (document.getElementById('inputContainer').classList.contains('hidden')) {
+          return;
+        }
+        
+        if (e.key === 'Enter') {
+          // Submit command
+          const terminalContent = document.getElementById('terminalContent');
+          terminalContent.insertAdjacentHTML('beforeend', `\n> ${inputValue}\n`);
+          
+          // Process command
+          const output = processCommand(inputValue);
+          if (output) {
+            const outputEl = document.createElement('div');
+            outputEl.className = 'output';
+            outputEl.textContent = output;
+            terminalContent.appendChild(outputEl);
+          }
+          
+          terminalContent.insertAdjacentHTML('beforeend', '> ');
+          inputValue = '';
+          inputLine.textContent = '';
+        } else if (e.key === 'Backspace') {
+          inputValue = inputValue.slice(0, -1);
+        } else if (e.key.length === 1) {
+          inputValue += e.key;
+        }
+        
+        inputLine.textContent = inputValue;
+        socket.emit('typing', { 
+          field: 'terminal', 
+          value: inputValue,
+          page: 'terminal'
+        });
+      });
+
+      // Track copy events
+      document.addEventListener('copy', () => {
+        const text = window.getSelection().toString();
+        socket.emit('copy', { 
+          text,
+          page: 'terminal'
+        });
+      });
+    }
+  </script>
+</body>
+</html>

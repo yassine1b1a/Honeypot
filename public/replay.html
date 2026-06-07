@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Terminal Activity Replay</title>
+  <style>
+    body { margin: 0; height: 100vh; background: #000; color: #0f0; font-family: 'Courier New', monospace; overflow: hidden; display: flex; flex-direction: column; }
+    #terminal { box-sizing: border-box; padding: 1em; flex-grow: 1; white-space: pre-wrap; overflow-y: auto; line-height: 1.4; }
+    #cursor { position: absolute; width: 8px; height: 8px; background: red; border-radius: 50%; pointer-events: none; z-index: 1000; transition: all 0.1s linear; }
+    @keyframes blink { 0%,50% { opacity: 1 } 51%,100% { opacity: 0 } }
+    #caret { display: inline-block; width: 8px; height: 1em; background: #0f0; vertical-align: bottom; animation: blink 1s step-start infinite; }
+    .controls { padding: 10px; background: #111; border-top: 1px solid #0f0; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; z-index: 1001; }
+    button { background: #000; color: #0f0; border: 1px solid #0f0; padding: 6px 12px; cursor: pointer; font-family: inherit; transition: all 0.2s; }
+    button:hover { background: #0f0; color: #000; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    input[type="range"] { width: 120px; }
+    #currentTime { min-width: 80px; text-align: center; }
+    .file-input-container { position: relative; }
+    #fileInput { position: absolute; width: 0.1px; height: 0.1px; opacity: 0; overflow: hidden; }
+    .file-input-label { border: 1px solid #0f0; padding: 6px 12px; cursor: pointer; }
+    .file-input-label:hover { background: #0f0; color: #000; }
+    .output { margin-bottom: 0.5em; }
+    .login { color: #0ff; }
+    .move { display: none; }
+    .typing { color: #0f0; }
+    .copy { color: #f0f; }
+    .disconnect { color: #f50; }
+    .command { color: #0af; }
+    #status { flex-grow: 1; text-align: center; color: #888; font-style: italic; }
+    #progressBar { width: 100%; height: 5px; background: #222; margin-top: 5px; }
+    #progressFill { height: 100%; background: #0f0; width: 0%; transition: width 0.1s; }
+    .input-line { display: flex; align-items: center; margin-top: 0.5em; }
+    .prompt { margin-right: 5px; }
+    
+    /* New styles for page views */
+    .page-view {
+      display: none;
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: white;
+      color: black;
+      padding: 20px;
+      box-sizing: border-box;
+      overflow: auto;
+    }
+    
+    #web-view {
+      background: #f0f0f0;
+    }
+    
+    #terminal-view {
+      background: #000;
+      color: #0f0;
+    }
+    
+    .active-view {
+      display: block;
+    }
+    
+    .login-form {
+      max-width: 400px;
+      margin: 50px auto;
+      padding: 20px;
+      background: white;
+      border: 1px solid #ddd;
+      border-radius: 5px;
+    }
+    
+    .view-label {
+      position: absolute;
+      top: 5px;
+      left: 5px;
+      background: rgba(0,0,0,0.7);
+      color: white;
+      padding: 2px 5px;
+      font-size: 12px;
+      z-index: 100;
+    }
+    .password-field {
+    font-family: monospace; /* Show password in monospace font */
+    letter-spacing: 1px;    /* Add some spacing between characters */
+    /* You can keep the styling similar to other inputs */
+  }
+  </style>
+</head>
+<body>
+  <div id="web-view" class="page-view">
+    <div class="view-label">Web View</div>
+      <div class="login-form">
+        <h1>User Login</h1>
+        <form>
+          <label>
+            Username:<br>
+            <input type="text" id="replay-username" disabled placeholder="Username">
+          </label><br><br>
+          <label>
+            Password:<br>
+            <!-- Changed from type="password" to type="text" -->
+            <input type="text" id="replay-password" disabled placeholder="Password" class="password-field">
+          </label><br><br>
+          <button disabled>Log In</button>
+        </form>
+      </div>
+  </div>
+  
+  <div id="terminal-view" class="page-view active-view">
+    <div class="view-label">Terminal View</div>
+    <div id="terminal">
+      <div class="input-line">
+        <span class="prompt">&gt;</span>
+        <span id="inputLine"></span>
+        <span id="caret"></span>
+      </div>
+    </div>
+  </div>
+  
+  <div id="cursor"></div>
+  <div class="controls">
+    <div class="file-input-container">
+      <input type="file" id="fileInput" accept=".log">
+      <label for="fileInput" class="file-input-label">Load Log</label>
+    </div>
+    <button id="playPause" disabled>&#9658; Play</button>
+    <button id="restart" disabled>&#8634; Restart</button>
+    <div>
+      <span>Speed:</span>
+      <input type="range" id="speedControl" min="0.1" max="5" step="0.1" value="1" disabled>
+      <span id="speedValue">1x</span>
+    </div>
+    <span id="currentTime">00:00:00</span>
+    <span id="status">No log loaded</span>
+  </div>
+  <div id="progressBar"><div id="progressFill"></div></div>
+
+  <script>
+    const terminal = document.getElementById('terminal');
+    const inputLine = document.getElementById('inputLine');
+    const cursorEl = document.getElementById('cursor');
+    const playPauseBtn = document.getElementById('playPause');
+    const restartBtn = document.getElementById('restart');
+    const speedControl = document.getElementById('speedControl');
+    const speedValue = document.getElementById('speedValue');
+    const currentTimeEl = document.getElementById('currentTime');
+    const fileInput = document.getElementById('fileInput');
+    const statusEl = document.getElementById('status');
+    const progressFill = document.getElementById('progressFill');
+    const webView = document.getElementById('web-view');
+    const terminalView = document.getElementById('terminal-view');
+    const replayUsername = document.getElementById('replay-username');
+    const replayPassword = document.getElementById('replay-password');
+
+    let parsedEvents = [],
+        currentEventIndex = 0,
+        isPlaying = false,
+        playbackSpeed = 1,
+        timeoutIds = [],
+        sessionStartTime = 0,
+        lastTerminalValue = '',
+        currentPage = 'terminal',
+        lastActivePage = 'terminal'; // Track the last active page
+
+    function parseLogLine(line) {
+      if (!line.trim()) return null;
+      
+      const ts = new Date(line.substring(0, 24)).getTime();
+      if (isNaN(ts)) {
+        console.error('Invalid timestamp in line:', line);
+        return null;
+      }
+      
+      const typeMatch = line.match(/\] (\w+)/);
+      if (!typeMatch) {
+        console.error('No type found in line:', line);
+        return null;
+      }
+      const type = typeMatch[1];
+      
+      // Extract user and role - handles both formats seen in the log
+      let user = 'unknown';
+      let role = 'unknown';
+      let page = 'terminal'; // Default to terminal since most events are there
+      
+      const userRoleMatch = line.match(/\(([^\/]*)\/([^\)]*)\)/);
+      if (userRoleMatch) {
+        user = userRoleMatch[1] || 'unknown';
+        role = userRoleMatch[2] || 'unknown';
+      }
+
+      const data = {};
+      switch (type) {
+        case 'MOVE':
+          const m = line.match(/MOVE (\d+),(\d+)/);
+          if (m) {
+            data.x = +m[1];
+            data.y = +m[2];
+          }
+          break;
+        case 'TYPING':
+          const pairs = [...line.matchAll(/(\w+)\s*=\s*"([^"]*)"|(\w+)\s*=\s*([^\s]+)/g)];
+          const kv = {};
+          for (const m of pairs) {
+            if (m[1]) { kv[m[1]] = m[2] ?? ''; }
+            else if (m[3]) { kv[m[3]] = m[4] ?? ''; }
+          }
+
+          // Normalize: allow either "field" key or direct field name (e.g., terminal="...")
+          if (kv.field) {
+            data.field = kv.field;
+          } else {
+            // Look for a known field key among possible inputs
+            const possibleFields = ['terminal','username','password','input'];
+            for (const k of possibleFields) {
+              if (k in kv) { data.field = k; data.value = kv[k]; break; }
+            }
+          }
+          if (!data.field) {
+            // Fallback: try to capture a single (\w+)=... after TYPING if nothing else matched
+            const single = line.match(/TYPING\s+(\w+)/);
+            if (single) data.field = single[1];
+          }
+          // Value resolution
+          if (data.value === undefined) {
+            data.value = kv.value !== undefined ? kv.value : '';
+          }
+
+          // Determine page: explicit kv.page wins; otherwise infer from field
+          if (kv.page) {
+            page = kv.page.toLowerCase() === 'web' ? 'web' : 'terminal';
+          } else if (data.field === 'username' || data.field === 'password') {
+            page = 'web';
+          } else {
+            page = 'terminal';
+          }
+          break;
+        case 'COPY':
+          const c = line.match(/COPY "([^"]*)"/);
+          if (c) data.text = c[1];
+          break;
+        case 'LOGIN':
+          const l = line.match(/LOGIN user=([^ ]+) role=([^ ]+)/);
+          if (l) {
+            data.user = l[1];
+            data.role = l[2];
+          }
+          break;
+        case 'DISCONNECT':
+          break;
+      }
+      
+      return { 
+        timestamp: ts, 
+        type, 
+        data, 
+        user, 
+        role,
+        page
+      };
+    }
+
+    function switchPage(page) {
+      // Only switch if the page is different and we have a valid page
+      if (page !== currentPage && (page === 'web' || page === 'terminal')) {
+        currentPage = page;
+        webView.classList.remove('active-view');
+        terminalView.classList.remove('active-view');
+        
+        if (page === 'web') {
+          webView.classList.add('active-view');
+          lastActivePage = 'web';
+        } else {
+          terminalView.classList.add('active-view');
+          lastActivePage = 'terminal';
+        }
+      }
+    }
+
+    function addEventOutput(text, cls) {
+      const div = document.createElement('div');
+      div.className = `output ${cls}`;
+      div.textContent = text;
+      const inputLineEl = terminal.querySelector('.input-line');
+      terminal.insertBefore(div, inputLineEl);
+      terminal.scrollTop = terminal.scrollHeight;
+    }
+
+    function formatTime(ms) {
+      const s = Math.floor(ms / 1000);
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const ss = s % 60;
+      return [h, m, ss].map(n => n.toString().padStart(2, '0')).join(':');
+    }
+
+    function processEvent(e) {
+      // Switch to the correct page for this event if it's different
+      if (e.page && e.page !== currentPage) {
+        switchPage(e.page);
+      }
+      
+      const elapsed = e.timestamp - sessionStartTime;
+      
+      switch (e.type) {
+        case 'MOVE':
+          cursorEl.style.left = e.data.x + 'px';
+          cursorEl.style.top = e.data.y + 'px';
+          break;
+          
+        case 'TYPING':
+          if (e.page === 'terminal') {
+            const newVal = e.data.value;
+            if (newVal !== lastTerminalValue) {
+              inputLine.textContent = newVal;
+            }
+            if (lastTerminalValue !== '' && newVal === '') {
+              addEventOutput('> ' + lastTerminalValue, 'command');
+            }
+            lastTerminalValue = newVal;
+          } else if (e.page === 'web') {
+            if (e.data.field === 'username') {
+              replayUsername.value = e.data.value;
+            } else if (e.data.field === 'password') {
+              replayPassword.value = e.data.value;
+            }
+          }
+          break;
+          
+        case 'COPY':
+          addEventOutput(`[${formatTime(elapsed)}] Copied text: "${e.data.text}"`, 'copy');
+          break;
+          
+        case 'LOGIN':
+          addEventOutput(`[${formatTime(elapsed)}] User ${e.data.user} (${e.data.role}) logged in`, 'login');
+          break;
+          
+        case 'DISCONNECT':
+          addEventOutput(`[${formatTime(elapsed)}] User ${e.user} (${e.role}) disconnected`, 'disconnect');
+          break;
+      }
+    }
+
+    function playNextEvent() {
+      if (currentEventIndex >= parsedEvents.length) {
+        pausePlayback();
+        statusEl.textContent = 'Replay completed';
+        return;
+      }
+      const ev = parsedEvents[currentEventIndex];
+      const prevTs = currentEventIndex > 0 ? parsedEvents[currentEventIndex - 1].timestamp : ev.timestamp;
+      const delay = (ev.timestamp - prevTs) / playbackSpeed;
+      
+      timeoutIds.push(setTimeout(() => {
+        processEvent(ev);
+        currentTimeEl.textContent = formatTime(ev.timestamp - sessionStartTime);
+        progressFill.style.width = `${((currentEventIndex + 1) / parsedEvents.length) * 100}%`;
+        currentEventIndex++;
+        if (isPlaying) playNextEvent();
+      }, delay));
+    }
+
+    function startPlayback() {
+      if (!parsedEvents.length) return;
+      if (currentEventIndex >= parsedEvents.length) currentEventIndex = 0;
+      isPlaying = true;
+      playPauseBtn.textContent = '⏸️ Pause';
+      statusEl.textContent = 'Playing...';
+      playNextEvent();
+    }
+
+    function pausePlayback() {
+      isPlaying = false;
+      playPauseBtn.textContent = '▶️ Play';
+      timeoutIds.forEach(id => clearTimeout(id));
+      timeoutIds = [];
+      statusEl.textContent = currentEventIndex >= parsedEvents.length ? 'Replay completed' : 'Paused';
+    }
+
+    function restartPlayback() {
+      pausePlayback();
+      currentEventIndex = 0;
+      const inputLineEl = terminal.querySelector('.input-line');
+      while (terminal.firstChild !== inputLineEl) {
+        terminal.removeChild(terminal.firstChild);
+      }
+      inputLine.textContent = '';
+      lastTerminalValue = '';
+      replayUsername.value = '';
+      replayPassword.value = '';
+      cursorEl.style.left = '0px';
+      cursorEl.style.top = '0px';
+      progressFill.style.width = '0%';
+      currentTimeEl.textContent = '00:00:00';
+      statusEl.textContent = 'Ready to play';
+      switchPage(lastActivePage); // Restore to the last active page instead of always terminal
+    }
+
+    function updateControls() {
+      const enabled = parsedEvents.length > 0;
+      playPauseBtn.disabled = !enabled;
+      restartBtn.disabled = !enabled;
+      speedControl.disabled = !enabled;
+    }
+
+    fileInput.addEventListener('change', e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      
+      const reader = new FileReader();
+      reader.onload = ev => {
+        try {
+          const lines = ev.target.result.split('\n');
+          parsedEvents = [];
+          
+          for (const line of lines) {
+            const event = parseLogLine(line);
+            if (event) {
+              parsedEvents.push(event);
+            }
+          }
+          
+          if (parsedEvents.length) {
+            sessionStartTime = parsedEvents[0].timestamp;
+            statusEl.textContent = `Loaded ${parsedEvents.length} events`;
+            addEventOutput(`Loaded activity.log with ${parsedEvents.length} events`, 'login');
+            console.log('Parsed events:', parsedEvents); // Debug output
+          } else {
+            statusEl.textContent = 'No valid events found';
+            addEventOutput('No valid events found in log file', 'disconnect');
+          }
+          
+          updateControls();
+          restartPlayback();
+        } catch (error) {
+          console.error('Error parsing log file:', error);
+          statusEl.textContent = 'Error loading log file';
+          addEventOutput('Error loading log file: ' + error.message, 'error');
+        }
+      };
+      
+      reader.onerror = () => {
+        statusEl.textContent = 'Error reading file';
+        addEventOutput('Error reading log file', 'error');
+      };
+      
+      reader.readAsText(file);
+    });
+
+    playPauseBtn.addEventListener('click', () => isPlaying ? pausePlayback() : startPlayback());
+    restartBtn.addEventListener('click', restartPlayback);
+    speedControl.addEventListener('input', () => {
+      playbackSpeed = parseFloat(speedControl.value);
+      speedValue.textContent = `${playbackSpeed}x`;
+      if (isPlaying) {
+        pausePlayback();
+        startPlayback();
+      }
+    });
+
+    // Init
+    switchPage('terminal');
+    updateControls();
+    addEventOutput('Load an activity.log file to begin replay', 'login');
+  </script>
+</body>
+</html>
